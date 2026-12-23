@@ -1,0 +1,1058 @@
+# miniHA-R5 | Kitchen EV display and bin reminder
+# Revision 3: charge-state detail, battery-data age, pixel shift and charging pulse
+# Waveshare ESP32-S3 Touch AMOLED 2.16 | ESPHome 2026.12.2
+# All displayed values are read-only Home Assistant data.
+
+substitutions:
+  # Enable the Battery last activity diagnostic entity in the Renault integration.
+  # Adjust this entity ID here if Home Assistant gives it a different name.
+  battery_activity_entity: sensor.r5_battery_last_activity
+
+esphome:
+  name: miniha-r5
+  friendly_name: miniHA-R5
+  on_boot:
+    priority: -100
+    then:
+      - script.execute: brighten_display
+
+esp32:
+  board: esp32-s3-devkitc-1
+  flash_size: 16MB
+  framework:
+    type: esp-idf
+
+psram:
+  mode: octal
+  speed: 80MHz
+
+logger:
+
+wifi:
+  ssid: !secret iot_wifi_ssid
+  password: !secret iot_wifi_password
+  power_save_mode: none
+  min_auth_mode: WPA2
+  use_address: 192.168.30.10  # DHCP reservation in UniFi; not a static IP assignment.
+
+api:
+  encryption:
+    key: !secret miniha_r5__api_key
+
+ota:
+  - platform: esphome
+    encryption:  # Inherits the API encryption key.
+
+# Synchronise with Home Assistant; no external NTP or internet access required.
+time:
+  - platform: homeassistant
+    id: ha_clock
+    timezone: Europe/London
+
+# ---- Hardware communication buses ----
+
+i2c:
+  id: onboard_i2c
+  sda: GPIO15
+  scl: GPIO14
+  frequency: 400kHz
+  scan: true
+
+spi:
+  id: display_spi
+  type: quad
+  clk_pin: GPIO38
+  data_pins:
+    - GPIO4
+    - GPIO5
+    - GPIO6
+    - GPIO7
+
+# ---- Waveshare 2.16-inch AMOLED display ----
+
+display:
+  - platform: mipi_spi
+    id: amoled_display
+    model: CO5300
+    spi_id: display_spi
+    bus_mode: quad
+    cs_pin: GPIO12
+    reset_pin: GPIO39
+    dimensions:
+      width: 480
+      height: 480
+    rotation: 0
+    auto_clear_enabled: false
+    update_interval: never  # LVGL handles display refreshes.
+    show_test_card: false
+    brightness: 153  # Initial brightness (60% of 255).
+
+# ---- Capacitive touchscreen ----
+
+touchscreen:
+  - platform: cst9220
+    id: amoled_touchscreen
+    display: amoled_display
+    i2c_id: onboard_i2c
+    interrupt_pin: GPIO11
+    reset_pin: GPIO40
+    on_touch:
+      - script.execute: brighten_display
+
+# ---- Home Assistant - Renault 5 data ----
+
+sensor:
+  - platform: homeassistant
+    id: ev_battery
+    entity_id: sensor.r5_battery
+    internal: true
+
+  - platform: homeassistant
+    id: ev_range
+    entity_id: sensor.r5_range_miles
+    internal: true
+
+  - platform: homeassistant
+    id: ev_charge_remaining
+    entity_id: sensor.r5_charging_remaining_time
+    internal: true
+
+  - platform: homeassistant
+    id: ev_home_cost_monthly
+    entity_id: sensor.r5_home_cost_monthly
+    internal: true
+
+  - platform: homeassistant
+    id: ev_home_cost_last_month
+    entity_id: sensor.r5_home_cost_last_month
+    internal: true
+
+binary_sensor:
+  - platform: homeassistant
+    id: ev_charging
+    entity_id: binary_sensor.r5_charging
+    internal: true
+
+  - platform: homeassistant
+    id: ev_plug
+    entity_id: binary_sensor.r5_plug
+    internal: true
+
+  # Native API connectivity (not a guarantee of Renault data freshness).
+  - platform: status
+    id: ha_connection
+    internal: true
+
+  # Active from 16:00 the day before collection to 09:00 on collection day.
+  - platform: homeassistant
+    id: bin_reminder
+    entity_id: binary_sensor.miniha_r5_bin_reminder
+    internal: true
+
+# Vehicle-reported status and battery timestamp, plus bin reminder fields.
+text_sensor:
+  - platform: homeassistant
+    id: ev_charge_state
+    entity_id: sensor.r5_charge_state
+    internal: true
+
+  - platform: homeassistant
+    id: ev_battery_activity
+    entity_id: ${battery_activity_entity}
+    internal: true
+
+  - platform: homeassistant
+    id: bin_colour
+    entity_id: sensor.miniha_r5_bin_colour
+    internal: true
+
+  - platform: homeassistant
+    id: bin_date
+    entity_id: sensor.miniha_r5_bin_date
+    internal: true
+
+  - platform: homeassistant
+    id: bin_message
+    entity_id: sensor.miniha_r5_bin_message
+    internal: true
+
+# ---- Dashboard fonts ----
+
+font:
+  - file: "gfonts://Montserrat@500"
+    id: cost_font
+    size: 32
+    bpp: 4
+    glyphs: ["£0123456789.-"]
+
+  # Larger numeric readouts on the main screen; the reminder uses compact fonts.
+  - file: "gfonts://Montserrat@600"
+    id: dashboard_value_font
+    size: 58
+    bpp: 4
+    glyphs: ["0123456789%.- mi"]
+
+  - file: "gfonts://Montserrat@500"
+    id: dashboard_cost_font
+    size: 38
+    bpp: 4
+    glyphs: ["£0123456789.-"]
+
+# ---- LVGL interface ----
+
+lvgl:
+  id: r5_ui
+  displays:
+    - amoled_display
+  touchscreens:
+    - amoled_touchscreen
+
+  bg_color: 0x000000
+  text_color: 0xFFFFFF
+  text_font: montserrat_20
+
+  pages:
+    # Main EV dashboard: large, balanced instrument readouts.
+    - id: page_r5
+      bg_color: 0x000000
+      text_color: 0xFFFFFF
+      text_font: montserrat_20
+      pad_all: 0
+      scrollable: false
+      widgets:
+        - obj:
+            id: r5_content
+            x: 0
+            y: 0
+            width: 480
+            height: 480
+            bg_opa: TRANSP
+            border_width: 0
+            radius: 0
+            pad_all: 0
+            text_color: 0xFFFFFF
+            text_font: montserrat_20
+            clickable: false
+            scrollable: false
+            widgets:
+
+              # Header
+              - label:
+                  x: 24
+                  y: 20
+                  text: "RENAULT E-TECH"
+                  text_font: montserrat_20
+
+              - label:
+                  align: TOP_RIGHT
+                  x: -24
+                  y: 8
+                  text: "5"
+                  text_font: montserrat_48
+                  text_color: 0xF9E339
+
+              - label:
+                  id: ui_connection
+                  align: TOP_MID
+                  y: 54
+                  text: ""
+                  text_font: montserrat_14
+                  text_color: 0x8D969D
+
+              - obj: {x: 24, y: 78, width: 432, height: 2,
+                      bg_color: 0x30363A, bg_opa: COVER, border_width: 0, radius: 0,
+                      pad_all: 0, clickable: false, scrollable: false}
+
+              # Battery and range at equal visual priority.
+              - label:
+                  x: 24
+                  y: 94
+                  text: "BATTERY"
+                  text_font: montserrat_18
+                  text_color: 0xB9C2C9
+
+              - label:
+                  id: ui_battery
+                  x: 24
+                  y: 116
+                  text: "--%"
+                  text_font: dashboard_value_font
+
+              - label:
+                  align: TOP_RIGHT
+                  x: -24
+                  y: 94
+                  text: "ESTIMATED RANGE"
+                  text_font: montserrat_18
+                  text_color: 0xB9C2C9
+
+              - label:
+                  id: ui_range
+                  align: TOP_RIGHT
+                  x: -24
+                  y: 116
+                  text: "-- mi"
+                  text_font: dashboard_value_font
+
+              # Ten-segment gauge; the lighter empty track remains visible at low brightness.
+              - bar:
+                  id: ui_battery_bar
+                  x: 24
+                  y: 194
+                  width: 432
+                  height: 30
+                  min_value: 0
+                  max_value: 100
+                  value: 0
+                  radius: 0
+                  bg_color: 0x3D4449
+                  bg_opa: COVER
+                  border_width: 0
+                  pad_all: 0
+                  indicator:
+                    bg_color: 0xF9E339
+                    bg_opa: COVER
+                    radius: 0
+
+              - obj: {x: 65, y: 194, width: 4, height: 30,
+                      bg_color: 0x000000, bg_opa: COVER, border_width: 0, radius: 0,
+                      pad_all: 0, clickable: false, scrollable: false}
+              - obj: {x: 108, y: 194, width: 4, height: 30,
+                      bg_color: 0x000000, bg_opa: COVER, border_width: 0, radius: 0,
+                      pad_all: 0, clickable: false, scrollable: false}
+              - obj: {x: 151, y: 194, width: 4, height: 30,
+                      bg_color: 0x000000, bg_opa: COVER, border_width: 0, radius: 0,
+                      pad_all: 0, clickable: false, scrollable: false}
+              - obj: {x: 194, y: 194, width: 4, height: 30,
+                      bg_color: 0x000000, bg_opa: COVER, border_width: 0, radius: 0,
+                      pad_all: 0, clickable: false, scrollable: false}
+              - obj: {x: 237, y: 194, width: 4, height: 30,
+                      bg_color: 0x000000, bg_opa: COVER, border_width: 0, radius: 0,
+                      pad_all: 0, clickable: false, scrollable: false}
+              - obj: {x: 280, y: 194, width: 4, height: 30,
+                      bg_color: 0x000000, bg_opa: COVER, border_width: 0, radius: 0,
+                      pad_all: 0, clickable: false, scrollable: false}
+              - obj: {x: 323, y: 194, width: 4, height: 30,
+                      bg_color: 0x000000, bg_opa: COVER, border_width: 0, radius: 0,
+                      pad_all: 0, clickable: false, scrollable: false}
+              - obj: {x: 366, y: 194, width: 4, height: 30,
+                      bg_color: 0x000000, bg_opa: COVER, border_width: 0, radius: 0,
+                      pad_all: 0, clickable: false, scrollable: false}
+              - obj: {x: 409, y: 194, width: 4, height: 30,
+                      bg_color: 0x000000, bg_opa: COVER, border_width: 0, radius: 0,
+                      pad_all: 0, clickable: false, scrollable: false}
+
+              # Charging status strip; remaining time is blank when not charging.
+              - obj: {x: 24, y: 246, width: 432, height: 58,
+                      bg_color: 0x10171A, bg_opa: COVER, border_width: 0, radius: 6,
+                      pad_all: 0, clickable: false, scrollable: false}
+
+              - obj: {id: ui_charge_accent, x: 24, y: 253, width: 4, height: 44,
+                      bg_color: 0x596268, bg_opa: COVER, border_width: 0, radius: 1,
+                      pad_all: 0, clickable: false, scrollable: false}
+
+              - label:
+                  id: ui_charging_status
+                  x: 40
+                  y: 264
+                  text: "WAITING FOR DATA"
+                  text_font: montserrat_18
+                  text_color: 0xB9C2C9
+
+              - label:
+                  id: ui_charge_remaining
+                  align: TOP_RIGHT
+                  x: -40
+                  y: 264
+                  text: ""
+                  text_font: montserrat_18
+                  text_color: 0xA8F075
+
+              # Home charging costs.
+              - label:
+                  x: 24
+                  y: 332
+                  text: "HOME CHARGING COSTS"
+                  text_font: montserrat_18
+                  text_color: 0xB9C2C9
+
+              - obj: {x: 24, y: 361, width: 432, height: 2,
+                      bg_color: 0x30363A, bg_opa: COVER, border_width: 0, radius: 0,
+                      pad_all: 0, clickable: false, scrollable: false}
+
+              - label:
+                  x: 24
+                  y: 375
+                  text: "THIS MONTH"
+                  text_font: montserrat_16
+                  text_color: 0xB9C2C9
+
+              - label:
+                  id: ui_cost_monthly
+                  x: 24
+                  y: 399
+                  text: "--"
+                  text_font: dashboard_cost_font
+                  text_color: 0xF9E339
+
+              - obj: {x: 239, y: 375, width: 2, height: 72,
+                      bg_color: 0x30363A, bg_opa: COVER, border_width: 0, radius: 0,
+                      pad_all: 0, clickable: false, scrollable: false}
+
+              - label:
+                  align: TOP_RIGHT
+                  x: -24
+                  y: 375
+                  text: "LAST MONTH"
+                  text_font: montserrat_16
+                  text_color: 0xB9C2C9
+
+              - label:
+                  id: ui_cost_last_month
+                  align: TOP_RIGHT
+                  x: -24
+                  y: 399
+                  text: "--"
+                  text_font: dashboard_cost_font
+
+    # Displayed automatically while the bin reminder is active.
+    - id: page_bin
+      bg_color: 0x000000
+      text_color: 0xFFFFFF
+      text_font: montserrat_20
+      pad_all: 0
+      scrollable: false
+      widgets:
+        - obj:
+            id: bin_content
+            x: 0
+            y: 0
+            width: 480
+            height: 480
+            bg_opa: TRANSP
+            border_width: 0
+            radius: 0
+            pad_all: 0
+            text_color: 0xFFFFFF
+            text_font: montserrat_20
+            clickable: false
+            scrollable: false
+            widgets:
+
+              # Compact EV header
+              - label:
+                  x: 24
+                  y: 14
+                  text: "RENAULT E-TECH"
+                  text_font: montserrat_20
+                  text_color: 0xFFFFFF
+              - label:
+                  align: TOP_RIGHT
+                  x: -24
+                  y: 4
+                  text: "5"
+                  text_font: montserrat_48
+                  text_color: 0xF9E339
+              - label:
+                  id: ui_bin_connection
+                  align: TOP_MID
+                  y: 44
+                  text: ""
+                  text_font: montserrat_14
+                  text_color: 0x8D969D
+              - label:
+                  id: ui_bin_battery
+                  x: 24
+                  y: 64
+                  text: "--%"
+                  text_font: montserrat_40
+                  text_color: 0xFFFFFF
+              - label:
+                  id: ui_bin_range
+                  align: TOP_RIGHT
+                  x: -24
+                  y: 74
+                  text: "-- mi"
+                  text_font: montserrat_32
+                  text_color: 0xFFFFFF
+              - bar:
+                  id: ui_bin_battery_bar
+                  x: 24
+                  y: 116
+                  width: 432
+                  height: 15
+                  min_value: 0
+                  max_value: 100
+                  value: 0
+                  radius: 0
+                  bg_color: 0x3D4449
+                  bg_opa: COVER
+                  border_width: 0
+                  pad_all: 0
+                  indicator:
+                    bg_color: 0xF9E339
+                    radius: 0
+              - obj: {x: 65, y: 116, width: 4, height: 15,
+                      bg_color: 0x000000, bg_opa: COVER, border_width: 0, radius: 0, pad_all: 0,
+                      clickable: false, scrollable: false}
+              - obj: {x: 108, y: 116, width: 4, height: 15,
+                      bg_color: 0x000000, bg_opa: COVER, border_width: 0, radius: 0, pad_all: 0,
+                      clickable: false, scrollable: false}
+              - obj: {x: 151, y: 116, width: 4, height: 15,
+                      bg_color: 0x000000, bg_opa: COVER, border_width: 0, radius: 0, pad_all: 0,
+                      clickable: false, scrollable: false}
+              - obj: {x: 194, y: 116, width: 4, height: 15,
+                      bg_color: 0x000000, bg_opa: COVER, border_width: 0, radius: 0, pad_all: 0,
+                      clickable: false, scrollable: false}
+              - obj: {x: 237, y: 116, width: 4, height: 15,
+                      bg_color: 0x000000, bg_opa: COVER, border_width: 0, radius: 0, pad_all: 0,
+                      clickable: false, scrollable: false}
+              - obj: {x: 280, y: 116, width: 4, height: 15,
+                      bg_color: 0x000000, bg_opa: COVER, border_width: 0, radius: 0, pad_all: 0,
+                      clickable: false, scrollable: false}
+              - obj: {x: 323, y: 116, width: 4, height: 15,
+                      bg_color: 0x000000, bg_opa: COVER, border_width: 0, radius: 0, pad_all: 0,
+                      clickable: false, scrollable: false}
+              - obj: {x: 366, y: 116, width: 4, height: 15,
+                      bg_color: 0x000000, bg_opa: COVER, border_width: 0, radius: 0, pad_all: 0,
+                      clickable: false, scrollable: false}
+              - obj: {x: 409, y: 116, width: 4, height: 15,
+                      bg_color: 0x000000, bg_opa: COVER, border_width: 0, radius: 0, pad_all: 0,
+                      clickable: false, scrollable: false}
+              - label:
+                  id: ui_bin_charging_status
+                  x: 24
+                  y: 139
+                  text: "WAITING FOR DATA"
+                  text_font: montserrat_16
+                  text_color: 0x999999
+              - label:
+                  id: ui_bin_charge_remaining
+                  align: TOP_RIGHT
+                  x: -24
+                  y: 139
+                  text: ""
+                  text_font: montserrat_16
+                  text_color: 0xA8F075
+
+              # Collection card; colours are updated from the bin colour sensor.
+              - obj: {id: ui_bin_card_outline, x: 24, y: 177, width: 432, height: 188,
+                      bg_color: 0x519BFF, bg_opa: COVER, border_width: 0, radius: 8, pad_all: 0,
+                      clickable: false, scrollable: false}
+              - obj: {id: ui_bin_card, x: 26, y: 179, width: 428, height: 184,
+                      bg_color: 0x091726, bg_opa: COVER, border_width: 0, radius: 7, pad_all: 0,
+                      clickable: false, scrollable: false}
+
+              # Wheelie bin: native LVGL shapes, with no external image assets.
+              - obj: {id: ui_bin_handle, x: 72, y: 215, width: 27, height: 7,
+                      bg_color: 0x519BFF, bg_opa: COVER, border_width: 0, radius: 2, pad_all: 0,
+                      clickable: false, scrollable: false}
+              - obj: {id: ui_bin_lid, x: 43, y: 225, width: 88, height: 9,
+                      bg_color: 0x519BFF, bg_opa: COVER, border_width: 0, radius: 2, pad_all: 0,
+                      clickable: false, scrollable: false}
+              - obj: {id: ui_bin_body, x: 55, y: 238, width: 64, height: 84,
+                      bg_color: 0x519BFF, bg_opa: COVER, border_width: 0, radius: 5, pad_all: 0,
+                      clickable: false, scrollable: false}
+              - obj: {id: ui_bin_wheel_left, x: 57, y: 317, width: 18, height: 18,
+                      bg_color: 0x519BFF, bg_opa: COVER, border_width: 0, radius: 9, pad_all: 0,
+                      clickable: false, scrollable: false}
+              - obj: {id: ui_bin_wheel_right, x: 99, y: 317, width: 18, height: 18,
+                      bg_color: 0x519BFF, bg_opa: COVER, border_width: 0, radius: 9, pad_all: 0,
+                      clickable: false, scrollable: false}
+              - obj: {id: ui_bin_rib_70, x: 70, y: 250, width: 4, height: 55,
+                      bg_color: 0x091726, bg_opa: COVER, border_width: 0, radius: 2, pad_all: 0,
+                      clickable: false, scrollable: false}
+              - obj: {id: ui_bin_rib_100, x: 100, y: 250, width: 4, height: 55,
+                      bg_color: 0x091726, bg_opa: COVER, border_width: 0, radius: 2, pad_all: 0,
+                      clickable: false, scrollable: false}
+              - label:
+                  id: ui_bin_message
+                  x: 150
+                  y: 197
+                  text: "COLLECTION TOMORROW"
+                  text_font: montserrat_16
+                  text_color: 0xFFFFFF
+              - label:
+                  id: ui_bin_name
+                  x: 150
+                  y: 228
+                  text: "BLUE BIN"
+                  text_font: montserrat_34
+                  text_color: 0x519BFF
+              - label:
+                  id: ui_bin_date
+                  x: 150
+                  y: 277
+                  text: "--"
+                  text_font: montserrat_18
+                  text_color: 0xFFFFFF
+              - label:
+                  x: 150
+                  y: 310
+                  text: "Remember to put it out!"
+                  text_font: montserrat_16
+                  text_color: 0xBBBBBB
+
+              # Home-only charging costs
+              - label:
+                  x: 24
+                  y: 378
+                  text: "HOME CHARGING COSTS"
+                  text_font: montserrat_16
+                  text_color: 0x999999
+              - label:
+                  x: 24
+                  y: 403
+                  text: "THIS MONTH"
+                  text_font: montserrat_14
+                  text_color: 0x999999
+              - label:
+                  x: 250
+                  y: 403
+                  text: "LAST MONTH"
+                  text_font: montserrat_14
+                  text_color: 0x999999
+              - label:
+                  id: ui_bin_cost_monthly
+                  x: 24
+                  y: 428
+                  text: "--"
+                  text_font: cost_font
+                  text_color: 0xF9E339
+              - label:
+                  id: ui_bin_cost_last_month
+                  x: 250
+                  y: 428
+                  text: "--"
+                  text_font: cost_font
+                  text_color: 0xFFFFFF
+
+# ---- Runtime UI state (RAM only; no repeated flash writes) ----
+
+globals:
+  # 0 unknown, 1 idle, 2 plugged, 3 scheduled, 4 charging, 5 complete,
+  # 6 error, 7 waiting, 8 discharging, 9 V2L.
+  - id: charge_display_state
+    type: int
+    restore_value: no
+    initial_value: '0'
+
+  - id: charge_display_colour
+    type: uint32_t
+    restore_value: no
+    initial_value: '0xB9C2C9'
+
+  - id: pixel_shift_step
+    type: int
+    restore_value: no
+    initial_value: '0'
+
+# ---- Display automation ----
+
+script:
+  # Wake on touch, charging changes or entry to the reminder page.
+  - id: brighten_display
+    mode: restart
+    then:
+      - light.turn_on:
+          id: amoled_brightness
+          brightness: 60%
+          transition_length: 300ms
+
+      - delay: 2min
+
+      - light.turn_on:
+          id: amoled_brightness
+          brightness: 15%
+          transition_length: 2s
+
+  # Keep the gauge fill accurate; pulse its colour only while actively charging.
+  # Called every 5s for normal state changes and every 200ms during charging.
+  - id: refresh_battery_colour
+    mode: single
+    then:
+      - lvgl.bar.update:
+          id: [ui_battery_bar, ui_bin_battery_bar]
+          indicator:
+            bg_color: !lambda |-
+              if (id(ha_connection).state && id(charge_display_state) == 4) {
+                const float phase = (millis() % 4000UL) / 4000.0f;
+                const float pulse = (1.0f - cosf(phase * 6.2831853f)) * 0.5f;
+                const uint32_t r = (uint32_t) (104.0f + 64.0f * pulse);
+                const uint32_t g = (uint32_t) (200.0f + 40.0f * pulse);
+                const uint32_t b = (uint32_t) (77.0f + 40.0f * pulse);
+                return lv_color_hex((r << 16) | (g << 8) | b);
+              }
+              if (id(ha_connection).state && id(charge_display_state) == 5)
+                return lv_color_hex(0xA8F075);
+              if (id(ev_battery).has_state() &&
+                  std::isfinite(id(ev_battery).state)) {
+                if (id(ev_battery).state < 10.0f)
+                  return lv_color_hex(0xFF595E);
+                if (id(ev_battery).state < 20.0f)
+                  return lv_color_hex(0xFFAD42);
+              }
+              return lv_color_hex(0xF9E339);
+
+  # Update both pages from the same local sensor values, including hidden widgets.
+  - id: refresh_r5_ui
+    mode: restart
+    then:
+
+      # Renault's charge-state enum is authoritative; the charging and plug
+      # binary sensors provide a fallback before the detailed state arrives.
+      - lambda: |-
+          int next = 0;
+          if (id(ha_connection).state) {
+            const std::string &raw = id(ev_charge_state).state;
+            const bool plugged = id(ev_plug).has_state() && id(ev_plug).state;
+            const bool unplugged = id(ev_plug).has_state() && !id(ev_plug).state;
+
+            if (raw == "charge_in_progress" || raw == "v2g_charging_normal")
+              next = 4;
+            else if (raw == "charge_error")
+              next = 6;
+            else if (raw == "charge_ended")
+              next = unplugged ? 1 : 5;
+            else if (raw == "waiting_for_a_planned_charge")
+              next = unplugged ? 1 : 3;
+            else if (raw == "waiting_for_current_charge" ||
+                     raw == "v2g_charging_waiting")
+              next = unplugged ? 1 : 7;
+            else if (raw == "v2g_discharging")
+              next = 8;
+            else if (raw == "v2l_connected")
+              next = 9;
+            else if (raw == "not_in_charge" || raw == "energy_flap_opened")
+              next = plugged ? 2 : 1;
+            else if (!id(ev_charge_state).has_state()) {
+              if (id(ev_charging).has_state() && id(ev_charging).state)
+                next = 4;
+              else if (plugged)
+                next = 2;
+              else if (id(ev_charging).has_state() || unplugged)
+                next = 1;
+            }
+
+            // Honour real state transitions, not every sensor refresh.
+            if (next != id(charge_display_state) && next != 0)
+              id(brighten_display).execute();
+          }
+          id(charge_display_state) = next;
+          uint32_t colour = 0xB9C2C9;
+          switch (next) {
+            case 2:
+            case 9: colour = 0x519BFF; break;
+            case 3:
+            case 7:
+            case 8: colour = 0xFFAD42; break;
+            case 4:
+            case 5: colour = 0xA8F075; break;
+            case 6: colour = 0xFF595E; break;
+          }
+          id(charge_display_colour) = colour;
+
+      # Actual vehicle-reported battery timestamp (not the HA polling time).
+      # HA serialises timestamp sensors as ISO 8601; handle UTC or explicit
+      # offsets and optional fractional seconds. Unknown data stays unknown.
+      - lvgl.label.update:
+          id: [ui_connection, ui_bin_connection]
+          text: !lambda |-
+            if (!id(ha_connection).state)
+              return std::string("OFFLINE - LAST KNOWN DATA");
+
+            const std::string unknown = "BATTERY UPDATE UNKNOWN";
+            const auto now = id(ha_clock).now();
+            if (!now.is_valid() || !id(ev_battery_activity).has_state())
+              return unknown;
+
+            const std::string &stamp = id(ev_battery_activity).state;
+            if (stamp.size() < 20)
+              return unknown;
+
+            int year, month, day, hour, minute, second;
+            char separator;
+            if (sscanf(stamp.c_str(), "%4d-%2d-%2d%c%2d:%2d:%2d",
+                       &year, &month, &day, &separator, &hour, &minute, &second) != 7 ||
+                (separator != 'T' && separator != ' ') ||
+                year < 2019 || year > 2100 || month < 1 || month > 12 ||
+                day < 1 || day > 31 || hour < 0 || hour > 23 ||
+                minute < 0 || minute > 59 || second < 0 || second > 59)
+              return unknown;
+
+            size_t pos = 19;
+            if (stamp[pos] == '.') {
+              ++pos;
+              while (pos < stamp.size() && stamp[pos] >= '0' && stamp[pos] <= '9')
+                ++pos;
+            }
+            int offset = 0;
+            if (pos >= stamp.size())
+              return unknown;  // A timestamp without a timezone is ambiguous.
+            if (stamp[pos] == 'Z' && pos + 1 == stamp.size()) {
+              offset = 0;
+            } else if ((stamp[pos] == '+' || stamp[pos] == '-') &&
+                       stamp.size() == pos + 6) {
+              int tz_hour, tz_minute;
+              if (sscanf(stamp.c_str() + pos + 1, "%2d:%2d", &tz_hour, &tz_minute) != 2 ||
+                  tz_hour < 0 || tz_hour > 23 || tz_minute < 0 || tz_minute > 59)
+                return unknown;
+              offset = (tz_hour * 3600 + tz_minute * 60) * (stamp[pos] == '-' ? -1 : 1);
+            } else {
+              return unknown;
+            }
+
+            ESPTime report{};
+            report.year = year;
+            report.month = month;
+            report.day_of_month = day;
+            report.hour = hour;
+            report.minute = minute;
+            report.second = second;
+            report.recalc_timestamp_utc(false);
+            if (report.timestamp <= 0)
+              return unknown;
+
+            const int64_t age = (int64_t) now.timestamp - ((int64_t) report.timestamp - offset);
+            if (age < -60)
+              return unknown;
+            const long mins = (long) (std::max<int64_t>(age, 0) / 60);
+            char buf[40];
+            if (mins < 1)
+              return std::string("BATTERY UPDATED JUST NOW");
+            if (mins < 60)
+              snprintf(buf, sizeof(buf), "BATTERY UPDATED %ldm AGO", mins);
+            else if (mins < 1440)
+              snprintf(buf, sizeof(buf), "BATTERY UPDATED %ldh %02ldm AGO", mins / 60, mins % 60);
+            else
+              snprintf(buf, sizeof(buf), "BATTERY UPDATED %ldd AGO", mins / 1440);
+            return std::string(buf);
+          text_color: !lambda |-
+            return lv_color_hex(id(ha_connection).state ? 0x8D969D : 0xFF5555);
+
+      # Battery percentage
+      - lvgl.label.update:
+          id: [ui_battery, ui_bin_battery]
+          text: !lambda |-
+            if (!id(ev_battery).has_state() ||
+                !std::isfinite(id(ev_battery).state))
+              return std::string("--%");
+            char buf[16];
+            snprintf(buf, sizeof(buf), "%.0f%%",
+                     id(ev_battery).state);
+            return std::string(buf);
+
+      # Battery gauge
+      - lvgl.bar.update:
+          id: [ui_battery_bar, ui_bin_battery_bar]
+          value: !lambda |-
+            if (!id(ev_battery).has_state() ||
+                !std::isfinite(id(ev_battery).state))
+              return 0;
+            return (int) std::round(std::clamp(
+              id(ev_battery).state, 0.0f, 100.0f));
+      - script.execute: refresh_battery_colour
+
+      # Estimated range
+      - lvgl.label.update:
+          id: [ui_range, ui_bin_range]
+          text: !lambda |-
+            if (!id(ev_range).has_state() ||
+                !std::isfinite(id(ev_range).state))
+              return std::string("-- mi");
+            char buf[24];
+            snprintf(buf, sizeof(buf), "%.0f mi",
+                     id(ev_range).state);
+            return std::string(buf);
+
+      # Distinguish an actual charge completion from merely being plugged in.
+      - lvgl.label.update:
+          id: [ui_charging_status, ui_bin_charging_status]
+          text: !lambda |-
+            switch (id(charge_display_state)) {
+              case 1: return std::string("NOT CHARGING");
+              case 2: return std::string("PLUGGED IN");
+              case 3: return std::string("CHARGE SCHEDULED");
+              case 4: return std::string("CHARGING");
+              case 5: return std::string("CHARGING COMPLETE");
+              case 6: return std::string("CHARGE ERROR");
+              case 7: return std::string("WAITING TO CHARGE");
+              case 8: return std::string("DISCHARGING");
+              case 9: return std::string("V2L CONNECTED");
+              default: return std::string("WAITING FOR DATA");
+            }
+          text_color: !lambda |-
+            return lv_color_hex(id(charge_display_colour));
+
+      - lvgl.widget.update:
+          id: ui_charge_accent
+          bg_color: !lambda |-
+            return lv_color_hex(id(charge_display_state) <= 1
+              ? 0x596268 : id(charge_display_colour));
+
+      # Time remaining is shown only for an actively charging vehicle.
+      - lvgl.label.update:
+          id: [ui_charge_remaining, ui_bin_charge_remaining]
+          text: !lambda |-
+            if (id(charge_display_state) != 4)
+              return std::string("");
+
+            if (!id(ev_charge_remaining).has_state() ||
+                !std::isfinite(id(ev_charge_remaining).state) ||
+                id(ev_charge_remaining).state < 0)
+              return std::string("-- remaining");
+
+            int minutes = (int) id(ev_charge_remaining).state;
+            int hours = minutes / 60;
+            int mins = minutes % 60;
+
+            char buf[32];
+
+            if (hours > 0)
+              snprintf(buf, sizeof(buf), "%dh %02dm remaining",
+                       hours, mins);
+            else
+              snprintf(buf, sizeof(buf), "%d min remaining",
+                       mins);
+
+            return std::string(buf);
+
+      # Current month's home charging cost
+      - lvgl.label.update:
+          id: [ui_cost_monthly, ui_bin_cost_monthly]
+          text: !lambda |-
+            if (!id(ev_home_cost_monthly).has_state() ||
+                !std::isfinite(id(ev_home_cost_monthly).state))
+              return std::string("--");
+            char buf[24];
+            snprintf(buf, sizeof(buf), "£%.2f",
+                     id(ev_home_cost_monthly).state);
+            return std::string(buf);
+
+      # Last month's home charging cost
+      - lvgl.label.update:
+          id: [ui_cost_last_month, ui_bin_cost_last_month]
+          text: !lambda |-
+            if (!id(ev_home_cost_last_month).has_state() ||
+                !std::isfinite(id(ev_home_cost_last_month).state))
+              return std::string("--");
+            char buf[24];
+            snprintf(buf, sizeof(buf), "£%.2f",
+                     id(ev_home_cost_last_month).state);
+            return std::string(buf);
+
+      # Reminder fields and page selection. Ignore incomplete or unknown calendar data.
+      - if:
+          condition:
+            lambda: |-
+              return id(ha_connection).has_state() &&
+                     id(ha_connection).state &&
+                     id(bin_reminder).has_state() &&
+                     id(bin_reminder).state &&
+                     id(bin_colour).has_state() &&
+                     (id(bin_colour).state == "blue" ||
+                      id(bin_colour).state == "green") &&
+                     id(bin_date).has_state() &&
+                     !id(bin_date).state.empty() &&
+                     id(bin_date).state != "unknown" &&
+                     id(bin_date).state != "unavailable" &&
+                     id(bin_message).has_state() &&
+                     (id(bin_message).state == "COLLECTION TODAY" ||
+                      id(bin_message).state == "COLLECTION TOMORROW");
+          then:
+            - lvgl.label.update:
+                id: ui_bin_message
+                text: !lambda return id(bin_message).state;
+
+            - lvgl.label.update:
+                id: ui_bin_date
+                text: !lambda return id(bin_date).state;
+
+            - lvgl.label.update:
+                id: ui_bin_name
+                text: !lambda |-
+                  return std::string(id(bin_colour).state == "blue"
+                    ? "BLUE BIN" : "GREEN BIN");
+                text_color: !lambda |-
+                  return lv_color_hex(id(bin_colour).state == "blue"
+                    ? 0x519BFF : 0x55C878);
+
+            - lvgl.widget.update:
+                id:
+                  - ui_bin_card_outline
+                  - ui_bin_handle
+                  - ui_bin_lid
+                  - ui_bin_body
+                  - ui_bin_wheel_left
+                  - ui_bin_wheel_right
+                bg_color: !lambda |-
+                  return lv_color_hex(id(bin_colour).state == "blue"
+                    ? 0x519BFF : 0x55C878);
+
+            - lvgl.widget.update:
+                id: [ui_bin_card, ui_bin_rib_70, ui_bin_rib_100]
+                bg_color: !lambda |-
+                  return lv_color_hex(id(bin_colour).state == "blue"
+                    ? 0x091726 : 0x0A2013);
+
+            # Only change page when necessary; do not restart dimming on every refresh.
+            - if:
+                condition:
+                  not:
+                    lvgl.page.is_showing: page_bin
+                then:
+                  - lvgl.page.show: page_bin
+                  - script.execute: brighten_display
+          else:
+            # Fall back to the EV page if the reminder ends or calendar data is unavailable.
+            - if:
+                condition:
+                  not:
+                    lvgl.page.is_showing: page_r5
+                then:
+                  - lvgl.page.show: page_r5
+
+# All refreshes use cached data, without additional Renault API requests.
+interval:
+  - interval: 5s
+    then:
+      - script.execute: refresh_r5_ui
+
+  # Slow four-second colour pulse, only when a charge is active and connected.
+  - interval: 200ms
+    then:
+      - if:
+          condition:
+            lambda: |-
+              return id(ha_connection).state && id(charge_display_state) == 4;
+          then:
+            - script.execute: refresh_battery_colour
+
+  # Move both pages together through nine positions, by at most three pixels.
+  # This distributes static pixel wear without altering layout or touch behaviour.
+  - interval: 2min
+    then:
+      - lambda: |-
+          id(pixel_shift_step) = (id(pixel_shift_step) + 1) % 9;
+      - lvgl.widget.update:
+          id: [r5_content, bin_content]
+          x: !lambda |-
+            static const int offsets[] = {0, 3, 3, 0, -3, -3, -3, 0, 3};
+            return offsets[id(pixel_shift_step)];
+          y: !lambda |-
+            static const int offsets[] = {0, 0, 3, 3, 3, 0, -3, -3, -3};
+            return offsets[id(pixel_shift_step)];
+
+# ---- AMOLED brightness controller ----
+
+light:
+  - platform: mipi_spi
+    id: amoled_brightness
+    display_id: amoled_display
+    internal: true
+    gamma_correct: 1.0
+    default_transition_length: 0s
+    restore_mode: ALWAYS_ON
+    initial_state:
+      state: on
+      brightness: 60%
