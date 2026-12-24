@@ -39,19 +39,19 @@ In Home Assistant, I have:
 
 **Automations**
 
-Get AI to help with these if you want to replicate what I have...
-- EV - R5 Charging Tracker
-- EV - R5 Load Pending Charging Session
-- EV - R5 Public Charging Finished
-- EV - R5 Public Charging Started
-- EV - R5 Record Public Charging Receipt
-- EV - R5 Refresh Pending Charging Sessions
-- EV - Sync Home Charging Tariff
-- Kitchen - Bin Collection Reminder
+| Name | Entity ID | Status | Labels | Mode |
+| --- | --- | --- | --- | --- |
+| EV - R5 Charging Tracker | `automation.ev_r5_charging_tracker` | Enabled | Renault 5 | Queued |
+| EV - R5 Load Pending Charging Session | `automation.ev_r5_load_pending_charging_session` | Enabled | Renault 5 | Restart |
+| EV - R5 Public Charging Finished | `automation.ev_r5_public_charging_finished` | Enabled | R5 – Public Charging, Renault 5 | Single |
+| EV - R5 Public Charging Started | `automation.ev_r5_public_charging_started` | Enabled | R5 – Public Charging, Renault 5 | Single |
+| EV - R5 Record Public Charging Receipt | `automation.ev_r5_record_public_charging_receipt` | Enabled | Renault 5 | Single |
+| EV - R5 Refresh Pending Charging Sessions | `automation.ev_r5_refresh_pending_charging_sessions` | Enabled | Renault 5 | Queued |
+| EV - Sync Home Charging Tariff | `automation.ev_sync_home_charging_tariff` | Enabled | — | Restart |
+| Kitchen - Bin Collection Reminder | `automation.kitchen_bin_collection_reminder` | Enabled | — | Single |
 
 **Helpers**
 
-Get AI to help with these if you want to replicate what I have...
 | Name | Entity ID | Type | Labels |
 | --- | --- | --- | --- |
 | R5 Battery Capacity | `input_number.r5_battery_capacity` | Input Number | Renault 5 |
